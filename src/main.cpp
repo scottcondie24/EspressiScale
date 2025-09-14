@@ -2,7 +2,6 @@
 #include <battery.h>
 #include <scale.h>
 #include <filter.h>
-#include <jd9613.h>
 #include <lvgl.h>
 #include <pin_config.h>
 #include <SPI.h>
@@ -13,18 +12,39 @@
 #include <Wire.h>
 #include <BLE.h>
 #include <WiFi.hpp>
+#include <TFT_GC9D01N.h>
+#include <Fonts.h>
+#include <FT6336U.h>
 
 #ifndef BOARD_HAS_PSRAM
 #error "Please turn on PSRAM option to OPI PSRAM"
 #endif
 
-static const uint16_t screenWidth = 294 * 2; // screenWidth = 294 * 2;
-static const uint16_t screenHeight = 126;
-static const size_t lv_buffer_size = screenWidth * screenHeight * sizeof(lv_color_t);
+#define I2C_SDA       10
+#define I2C_SCL       11
+#define INT_N_PIN     12
+#define RST_N_PIN     9
+#define TFT1_CS       14
+#define TFT2_CS       13
+#define LED_PIN       21
+#define TOUCH_PIN     1
+#define TOUCH_CE_PIN  39
+#define TFT1_EN   {digitalWrite(TFT2_CS, HIGH);digitalWrite(TFT1_CS, LOW);}
+#define TFT2_EN   {digitalWrite(TFT1_CS, HIGH);digitalWrite(TFT2_CS, LOW);}
+#define DISP_BUF_SIZE (screenWidth * screenHeight)
+
+FT6336U       ft6336u(I2C_SDA, I2C_SCL, RST_N_PIN, INT_N_PIN);
+FT6336U_TouchPointType tp;
+TFT_GC9D01N_Class tft;
+static const uint32_t     screenWidth  = 40;
+static const uint32_t     screenHeight = 320;
 static lv_disp_draw_buf_t draw_buf;
-static lv_color_t *buf = NULL;
+static lv_disp_drv_t disp_drv;
+static lv_color_t        *buf;
+lv_disp_t *disp;
 lv_obj_t *label_weight = NULL;
 lv_obj_t *label_timer = NULL; // New label for timer
+static const size_t lv_buffer_size = screenWidth * screenHeight * sizeof(lv_color_t);
 
 static int timer = 0; // Initialize timer to 0
 static bool timer_running = false; // Timer running state
@@ -51,38 +71,42 @@ void my_print(const char *buf)
   Serial.flush();
 }
 
-inline void my_disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color_p)
+static void my_disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color_p)
 {
-  // uint32_t w = (area->x2 - area->x1 + 1);
-  uint32_t h = (area->y2 - area->y1 + 1);
+    uint32_t w = (area->x2 - area->x1 + 1);
+    uint32_t h = (area->y2 - area->y1 + 1);
 
-  int _w1 = 294 - area->x1;
-  int _w2 = area->x2 - 294 + 1;
+    if (area->y1 <= 160 && area->y2 <= 160) {
+        TFT1_EN
+        tft.DrawImage(area->x1, area->y1, w, (h > 160 ? 160 : h), (uint16_t *)color_p);
+    } else if (area->y1 > 160 && area->y2 > 160) {
+        TFT2_EN
+        tft.DrawImage(area->x1, area->y1 - 159, w, h, (uint16_t *)color_p);
 
-  if (_w1 > 0)
-  {
-    TFT_CS_0_L;
-    lcd_PushColors_SoftRotation(area->x1,
-                  area->y1,
-                  _w1,
-                  h,
-                  (uint16_t *)&color_p->full,
-                  2); // Horizontal display
-    TFT_CS_0_H;
-  }
-  if (_w2 > 0)
-  {
-    TFT_CS_1_L;
-    lcd_PushColors_SoftRotation(0,
-                  area->y1,
-                  _w2,
-                  h,
-                  (uint16_t *)&color_p->full,
-                  1); // Horizontal display
-    TFT_CS_1_H;
-  }
+    } else {
+        uint32_t h1 = (160 - area->y1);
+        uint32_t h2 = (area->y2 - 160 + 1);
+        TFT1_EN
+        tft.BlockWrite(area->x1, area->x1 + w - 1, area->y1, 159);
+        SPI.beginTransaction(SPISettings(SPI_FREQUENCY, MSBFIRST, SPI_MODE0));
+        DC_D;
+        for (int i = 0; i < (w * h1); i++) {
+            SPI.write16(*((uint16_t *)(color_p + i)));
+        }
+        SPI.endTransaction();
 
-  lv_disp_flush_ready(disp);
+        TFT2_EN
+        tft.BlockWrite(area->x1, area->x1 + w - 1, 0, area->y1 + h2 - 1);
+        SPI.beginTransaction(SPISettings(SPI_FREQUENCY, MSBFIRST, SPI_MODE0));
+        DC_D;
+        int j = w * h1;
+        for (int i = 0; i < (w * h2); i++) {
+            SPI.write16(*((uint16_t *)(color_p + i + j)));
+        }
+        SPI.endTransaction();
+    }
+
+    lv_disp_flush_ready(disp);
 }
 
 // Deep sleep hold pins
@@ -108,32 +132,21 @@ static void deep_sleep()
 }
 
 // Touchpad read function
-static void lv_touchpad_read(lv_indev_drv_t *indev_driver, lv_indev_data_t *data)
+void my_input_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
-  if (touch.read())
-  {
-    TP_Point t = touch.getPoint(0);
-    int16_t x = 126 - t.x;
-    int16_t y = x;
-    x = t.y;
-    data->point.x = x;
-    t.x = x;
-    data->point.y = y;
-    t.y = y;
 
-    /* Adjust black shadow areas. */
-    if (t.x > 326)
-      data->point.x = t.x - 32;
-
-    if (t.x > 294 && t.x < 326)
-      data->state = LV_INDEV_STATE_REL;
-    else
-      data->state = LV_INDEV_STATE_PR;
-  }
-  else
-  {
-    data->state = LV_INDEV_STATE_REL;
-  }
+    if (tp.tp[0].status == 1) {
+        if (data->point.y > 165) {
+            data->point.x = tp.tp[0].x;
+            data->point.y = tp.tp[0].y - 40;
+        } else {
+            data->point.x = tp.tp[0].x;
+            data->point.y = tp.tp[0].y;
+        }
+        data->state = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
 }
 
 // Helper function to split version string into integers
@@ -485,17 +498,32 @@ void setup()
 
   Serial.begin(921600);
   Serial.println("HX711 with median filter and exponential smoothing");
-  jd9613_init();
-  TFT_CS_0_L;
-  lcd_PushColors(0, 0, 294, 126, (uint16_t *)espressiscale_right_map, 1);
-  TFT_CS_0_H;
-  TFT_CS_1_L;
-  lcd_PushColors(0, 0, 294, 126, (uint16_t *)espressiscale_left_map, 3);
-  TFT_CS_1_H;
-  delay(3000);
+  pinMode(LED_PIN, OUTPUT );
+  digitalWrite(LED_PIN, HIGH);
+  tft.begin();
+  tft.backlight(255);
+  pinMode(TFT2_CS, OUTPUT);
+  pinMode(TFT1_CS, OUTPUT);
+
+  digitalWrite(TFT2_CS, LOW);
+  digitalWrite(TFT1_CS, LOW);
+  delay(200);
+
+  TFT2_EN
+  tft.writecommand(0x36);
+  tft.writedata(0x00);
+
+  ft6336u.begin();
+  delay(200);
+
+  TFT1_EN
+  tft.DispColor(0, 0, TFT_WIDTH, TFT_HEIGHT, BLACK);
+  TFT2_EN
+  tft.DispColor(0, 0, TFT_WIDTH, TFT_HEIGHT, BLACK);
+  delay(200);
 
   lv_init();
-
+  
   buf = (lv_color_t *)ps_malloc(lv_buffer_size);
 
   assert(buf);
@@ -520,7 +548,7 @@ void setup()
   static lv_indev_drv_t indev_drv;
   lv_indev_drv_init(&indev_drv);
   indev_drv.type = LV_INDEV_TYPE_POINTER;
-  indev_drv.read_cb = lv_touchpad_read;
+  indev_drv.read_cb = my_input_read;
   lv_indev_drv_register(&indev_drv);
 
   setupScale();
@@ -567,6 +595,7 @@ void setup()
 void loop()
 {
   server.handleClient();
+  tp = ft6336u.scan();
   // Read filtered weight
   currentWeight = medianFilter();
   sendBleWeight(); // Send weight via BLE notification
@@ -576,10 +605,9 @@ void loop()
   snprintf(weight_str, sizeof(weight_str), "%.1f g", currentWeight);
   lv_label_set_text(label_weight, weight_str);
 
-  if (touch.read())
+  if (ft6336u.read_touch1_event())
   {
-    TP_Point t = touch.getPoint(0);
-    int16_t x = t.y; // Adjusted to match the screen orientation
+    int16_t x = ft6336u.read_touch1_x(); // Adjusted to match the screen orientation
 
     if (x > screenWidth / 2)
     {
@@ -631,7 +659,7 @@ void loop()
       lv_task_handler(); // Ensure LVGL updates the display
       lv_label_set_text(label_weight, "Deep Sleep");
       delay(2000); // Wait for 2 seconds to show the message
-      if (!touch.read()) {
+      if (!ft6336u.read_touch1_event()) {
         Serial.println("Entering deep sleep");
         deep_sleep();  // entering deep sleep
       }
