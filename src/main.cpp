@@ -13,7 +13,6 @@
 #include <BLE.h>
 #include <WiFi.hpp>
 #include <TFT_GC9D01N.h>
-#include <Fonts.h>
 #include <FT6336U.h>
 
 #ifndef BOARD_HAS_PSRAM
@@ -62,8 +61,6 @@ static EventGroupHandle_t touch_eg;
 
 extern uint8_t espressiscale_left_map[];
 extern uint8_t espressiscale_right_map[];
-
-TouchLib touch(Wire, PIN_IIC_SDA, PIN_IIC_SCL, CTS820_SLAVE_ADDRESS);
 
 void my_print(const char *buf)
 {
@@ -544,7 +541,6 @@ void setup()
   lv_disp_drv_register(&disp_drv);
 
   Wire.begin(PIN_IIC_SDA, PIN_IIC_SCL);
-  touch.init();
   static lv_indev_drv_t indev_drv;
   lv_indev_drv_init(&indev_drv);
   indev_drv.type = LV_INDEV_TYPE_POINTER;
@@ -648,7 +644,7 @@ void loop()
     }
   }
 
-  if (touch.read()) { //read touch
+  if (ft6336u.read_touch1_event()) { //read touch
     if (!prevTouched) {
       touchStart = millis();
     }
