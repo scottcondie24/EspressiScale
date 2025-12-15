@@ -1,12 +1,12 @@
 #include <HX711.h>
 #include <Arduino.h>
 #include <EEPROM.h>
-
+ 
 #define LOADCELL_DOUT_PIN  4
 #define LOADCELL_SCK_PIN   3
 #define LOADCELL_POWER_PIN 6
 
-float calibration_factor = 1; // Default value
+float calibration_factor = 710; // Default value
 const int CALIBRATION_FACTOR_ADDR = 0; // EEPROM address
 bool isCalibrating = false;
 

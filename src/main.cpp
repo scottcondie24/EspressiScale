@@ -13,6 +13,7 @@
 #include <Wire.h>
 #include <BLE.h>
 #include <WiFi.hpp>
+#include <U8g2lib.h> // i2c display
 
 extern "C" {
   #include "esp_gatt_common_api.h"
@@ -34,7 +35,7 @@ static lv_color_t          *buf              = NULL;
 lv_obj_t                   *label_weight     = NULL;
 lv_obj_t                   *label_timer      = NULL;
 
-static int                  timer            = 0;
+static float                  timer            = 0.0;
 static bool                 timer_running    = false;
 static unsigned long        last_update      = 0;
 float                       currentWeight    = 0.0;
@@ -53,7 +54,7 @@ extern uint8_t espressiscale_right_map[];
 // Display and Touch
 // ============================
 TouchLib touch(Wire, PIN_IIC_SDA, PIN_IIC_SCL, CTS820_SLAVE_ADDRESS);
-
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE, PIN_IIC_SCL, PIN_IIC_SDA);
 void my_print(const char *buf)
 {
   Serial.printf(buf);
@@ -439,8 +440,8 @@ void sendBleWeight() {
       pReadCharacteristic->notify();
       Serial.print("Notified weight: ");
       Serial.println(weight);
-      Serial.print("Battery voltage: ");
-      Serial.println(voltage / 10.0);
+      //Serial.print("Battery voltage: ");
+      //Serial.println(voltage / 10.0);
     }
   }
 }
@@ -490,6 +491,9 @@ void setup()
   touch_eg = xEventGroupCreate();
 
   esp_sleep_enable_ext0_wakeup(GPIO_NUM_12, 0); // Touch interrupt is connected to GPIO 12
+
+  
+  u8g2.begin();
 
   Serial.begin(921600);
   Serial.println("HX711 with median filter and exponential smoothing");
@@ -620,9 +624,9 @@ void loop()
   if (timer_running)
   {
     unsigned long current_time = millis();
-    if (current_time - last_update >= 1000) // Update every second
+    if (current_time - last_update >= 100) // Update every second
     {
-      timer++;
+      timer+= float(current_time - last_update)/1000;
       last_update = current_time;
     }
   }
@@ -683,14 +687,28 @@ void loop()
   if (millis() - lastBatteryCheck >= 60000 && !EspressiOtaBLE::IsActive() && !deviceConnected) { // Check every 1 minute
     batteryStatus = getBatteryVoltage(); // Update the battery status
     lastBatteryCheck = millis();
+    Serial.printf("Battery voltage is %0.01f", batteryStatus);
   }
   
-  if (batteryStatus < 3) // Check if battery voltage is below 3V
-  {
-    Serial.println("Battery voltage is low. Entering deep sleep...");
+
+  u8g2.clearBuffer();
+
+  u8g2.setFont(u8g2_font_profont29_tr);		
+
+  u8g2.setCursor(15,40);
+  u8g2.printf("%0.01fg", currentWeight);
+  //if (timer_running) {
+  u8g2.setCursor(15,15);
+  u8g2.setFont(u8g2_font_profont15_tr);		
+  u8g2.printf("%0.01fs", timer);
+  //}
+  u8g2.sendBuffer();
+  //if (batteryStatus < 3) // Check if battery voltage is below 3V
+  //{
+  //  Serial.println("Battery voltage is low. Entering deep sleep...");
     // Display low battery message before going to deep sleep
-    lv_label_set_text(label_weight, "Low battery");
-    delay(2000); // Wait for 2 seconds to show the message
-    deep_sleep();
-  }
+  //  lv_label_set_text(label_weight, "Low battery");
+  //  delay(2000); // Wait for 2 seconds to show the message
+  //  deep_sleep();
+  //}
 }
